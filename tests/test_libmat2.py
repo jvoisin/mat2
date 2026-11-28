@@ -390,6 +390,14 @@ class TestRevisionsCleaning(unittest.TestCase):
             self.assertIn(b'sldMasterId', content)
             self.assertNotIn(b'2147483648', content)
 
+            # The new id has to stay in the range of ST_SlideMasterId
+            for _ in range(100):
+                self.assertTrue(office.MSOfficeParser._MSOfficeParser__randomize_sldMasterId(
+                    xml_file.name))
+                tag = '{http://schemas.openxmlformats.org/presentationml/2006/main}sldMasterId'
+                new_id = int(next(ET.parse(xml_file.name).iter(tag)).get('id'))
+                self.assertTrue(2**31 <= new_id < 2**32, new_id)
+
     def test_msoffice_randomize_sldMasterId_without_namespace(self):
         # No presentationml namespace: the method must be a no-op success.
         with tempfile.NamedTemporaryFile(suffix='.xml') as xml_file:

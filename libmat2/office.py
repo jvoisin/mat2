@@ -613,7 +613,7 @@ class MSOfficeParser(ZipParser):
         creation_id_tag = '{%s}creationId' % _OOXML_POWERPOINT_2010_NS
         for item in tree.iter():
             if item.tag == creation_id_tag:
-                item.set('val', '%s' % random.randint(0, 2**32))
+                item.set('val', '%s' % random.randint(0, 2**32 - 1))
         tree.write(full_path, xml_declaration=True, encoding='utf-8')
         return True
 
@@ -631,7 +631,8 @@ class MSOfficeParser(ZipParser):
         sld_master_id_tag = '{%s}sldMasterId' % _OOXML_PRESENTATION_NS
         for item in tree.iter():
             if item.tag == sld_master_id_tag:
-                item.set('id', '%s' % random.randint(0, 2**32))
+                # ECMA-376 ST_SlideMasterId only allows 2**31 to 2**32 - 1
+                item.set('id', '%s' % random.randint(2**31, 2**32 - 1))
         tree.write(full_path, xml_declaration=True, encoding='utf-8')
         return True
 
