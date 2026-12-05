@@ -1508,3 +1508,101 @@ class TestDanglingRelationships(unittest.TestCase):
 
         os.remove(source)
         os.remove(cleaned)
+
+
+class TestOdfManifest(unittest.TestCase):
+    """META-INF/manifest.xml has to list the files of the package, so the
+    entries for the parts removed during cleaning must go away too, and the
+    manifest shouldn't come back with a generic `ns0:` prefix."""
+
+    MANIFEST_NS = '{urn:oasis:names:tc:opendocument:xmlns:manifest:1.0}'
+
+    @classmethod
+    def __manifest_paths(cls, zipin):
+        manifest = ET.fromstring(zipin.read('META-INF/manifest.xml'))
+        return [entry.get(cls.MANIFEST_NS + 'full-path')
+                for entry in manifest.iter(cls.MANIFEST_NS + 'file-entry')]
+
+    @classmethod
+    def __dangling_entries(cls, path):
+        with zipfile.ZipFile(path) as zipin:
+            names = zipin.namelist()
+            dangling = []
+            for p in cls.__manifest_paths(zipin):
+                if p == '/':
+                    continue
+                if p.endswith('/'):
+                    if not any(n.startswith(p) for n in names):
+                        dangling.append(p)
+                elif p not in names:
+                    dangling.append(p)
+        return dangling
+
+    def __clean(self, name):
+        source = './tests/data/manifest_clean_%s' % name
+        shutil.copy('./tests/data/%s' % name, source)
+        p = office.LibreOfficeParser(source)
+        self.assertTrue(p.remove_all())
+        return source, p.output_filename
+
+    def __check(self, name):
+        source, cleaned = self.__clean(name)
+        try:
+            self.assertEqual(self.__dangling_entries(cleaned), [])
+            with zipfile.ZipFile(cleaned) as zipin:
+                paths = self.__manifest_paths(zipin)
+                raw = zipin.read('META-INF/manifest.xml')
+                names = zipin.namelist()
+            # the removed parts are gone from the manifest...
+            for removed in ('meta.xml', 'settings.xml', 'Thumbnails/thumbnail.png', 'Configurations2/'):
+                self.assertNotIn(removed, paths)
+            # ...but every file left in the package is still listed
+            for kept in names:
+                if kept not in ('mimetype', 'META-INF/manifest.xml'):
+                    self.assertIn(kept, paths)
+            self.assertIn('/', paths)
+            # and the conventional prefix is preserved
+            self.assertIn(b'<manifest:manifest', raw)
+            self.assertNotIn(b'ns0:', raw)
+        finally:
+            os.remove(source)
+            os.remove(cleaned)
+
+    def test_odt(self):
+        # the original package is consistent
+        self.assertEqual(self.__dangling_entries('./tests/data/dirty.odt'), [])
+        self.__check('dirty.odt')
+        # the folder of the pictures that we keep is still declared
+        source, cleaned = self.__clean('dirty.odt')
+        with zipfile.ZipFile(cleaned) as zipin:
+            self.assertIn('Pictures/', self.__manifest_paths(zipin))
+        os.remove(source)
+        os.remove(cleaned)
+
+    def test_odt_revision(self):
+        self.__check('revision.odt')
+
+    def test_odg(self):
+        self.__check('dirty.odg')
+
+    def test_odf(self):
+        self.__check('dirty.odf')
+
+    def test_preexisting_dangling_entry_is_kept(self):
+        """ We only remove the entries of the parts that we removed. """
+        source = './tests/data/manifest_preexisting.odt'
+        with zipfile.ZipFile('./tests/data/dirty.odt') as zin, \
+                zipfile.ZipFile(source, 'w') as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename == 'META-INF/manifest.xml':
+                    data = data.replace(b'</manifest:manifest>',
+                                        b'<manifest:file-entry manifest:media-type="text/xml" '
+                                        b'manifest:full-path="missing.xml"/></manifest:manifest>')
+                zout.writestr(item, data)
+        p = office.LibreOfficeParser(source)
+        self.assertTrue(p.remove_all())
+        with zipfile.ZipFile(p.output_filename) as zipin:
+            self.assertIn('missing.xml', self.__manifest_paths(zipin))
+        os.remove(source)
+        os.remove(p.output_filename)
