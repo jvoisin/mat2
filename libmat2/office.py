@@ -39,6 +39,7 @@ def _parse_xml(full_path: str) -> tuple[ET.ElementTree, dict[str, str]]:
 _ODF_OFFICE_NS = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0'
 _ODF_TEXT_NS = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0'
 _ODF_TABLE_NS = 'urn:oasis:names:tc:opendocument:xmlns:table:1.0'
+_ODF_MANIFEST_NS = 'urn:oasis:names:tc:opendocument:xmlns:manifest:1.0'
 
 # The OOXML spec fixes these namespace URIs too, so we match elements by their
 # `{uri}local` tag rather than the document's `w`/`p`/`p14` prefixes, which are
@@ -77,7 +78,9 @@ def _sort_xml_attributes(full_path: str) -> bool:
     because it's possible to fingerprint producers (MS Office, Libreoffice, …)
     since they are all using different orders.
     """
-    tree = ET.parse(full_path)
+    # Go through `_parse_xml` so that the document's namespace prefixes are
+    # registered, otherwise ElementTree writes them back as `ns0:`, `ns1:`, …
+    tree, _ = _parse_xml(full_path)
 
     for element in tree.iter():
         if len(element.attrib) < 2:
@@ -821,6 +824,57 @@ class LibreOfficeParser(ZipParser):
         tree.write(full_path, xml_declaration=True, encoding='utf-8')
         return True
 
+    def __get_package_paths(self) -> tuple[set[str], set[str]]:
+        """ The paths found in the original package, and the paths of the
+        files that `remove_all` keeps. Folders aren't written to the cleaned
+        package, so only the files they contain account for them. """
+        original: set[str] = set()
+        kept: set[str] = set()
+        with zipfile.ZipFile(self.filename) as zin:
+            for item in zin.infolist():
+                original.add(item.filename)
+                if item.is_dir():
+                    continue
+                # same precedence as `remove_all`: the allowlist wins
+                allowed = any(r.search(item.filename) for r in self.files_to_keep)
+                omitted = any(r.search(item.filename) for r in self.files_to_omit)
+                if allowed or not omitted:
+                    kept.add(item.filename)
+        return original, kept
+
+    @staticmethod
+    def __in_package(path: str, members: set[str]) -> bool:
+        if path.endswith('/'):  # a folder entry, e.g. `Configurations2/`
+            return any(m.startswith(path) for m in members)
+        return path in members
+
+    def __remove_manifest_members(self, full_path: str) -> bool:
+        """ Remove from `META-INF/manifest.xml` the entries for the files that
+        we're removing from the package, since the manifest has to list the
+        files that the package contains (ODF 1.2, part 3, §3.2).
+
+        Entries that were already dangling in the original document are left
+        alone: we only take back what we removed ourselves. """
+        try:
+            tree, _ = _parse_xml(full_path)
+        except ET.ParseError as e:  # pragma: no cover
+            logging.error("Unable to parse %s: %s", full_path, e)
+            return False
+
+        original, kept = self.__get_package_paths()
+        full_path_attr = '{%s}full-path' % _ODF_MANIFEST_NS
+
+        root = tree.getroot()
+        for entry in root.findall('{%s}file-entry' % _ODF_MANIFEST_NS):
+            path = entry.attrib.get(full_path_attr, '')
+            if path in ('', '/'):  # the package itself
+                continue
+            if self.__in_package(path, original) and not self.__in_package(path, kept):
+                root.remove(entry)
+
+        tree.write(full_path, xml_declaration=True, encoding='utf-8')
+        return True
+
     @staticmethod
     def __remove_annotations(full_path: str) -> bool:
         try:
@@ -862,6 +916,9 @@ class LibreOfficeParser(ZipParser):
                     return False
                 if self.__remove_annotations(full_path) is False:
                     return False
+            elif member_name == 'META-INF/manifest.xml':
+                if self.__remove_manifest_members(full_path) is False:
+                    return False  # pragma: no cover
 
             try:
                 _sort_xml_attributes(full_path)
