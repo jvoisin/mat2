@@ -1508,3 +1508,23 @@ class TestDanglingRelationships(unittest.TestCase):
 
         os.remove(source)
         os.remove(cleaned)
+
+
+
+class TestOdfManifest(unittest.TestCase):
+    def test_odt(self):
+        shutil.copy('./tests/data/dirty.odt', './tests/data/clean_manifest.odt')
+        p = office.LibreOfficeParser('./tests/data/clean_manifest.odt')
+        self.assertTrue(p.remove_all())
+
+        with zipfile.ZipFile(p.output_filename) as zipin:
+            manifest = zipin.read('META-INF/manifest.xml')
+        # the entries of the removed files are gone, the others are still there
+        self.assertNotIn(b'manifest:full-path="meta.xml"', manifest)
+        self.assertNotIn(b'manifest:full-path="Thumbnails/thumbnail.png"', manifest)
+        self.assertIn(b'manifest:full-path="content.xml"', manifest)
+        # the namespace prefix is kept, instead of being rewritten as `ns0:`
+        self.assertNotIn(b'ns0:', manifest)
+
+        os.remove('./tests/data/clean_manifest.odt')
+        os.remove(p.output_filename)

@@ -39,6 +39,7 @@ def _parse_xml(full_path: str) -> tuple[ET.ElementTree, dict[str, str]]:
 _ODF_OFFICE_NS = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0'
 _ODF_TEXT_NS = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0'
 _ODF_TABLE_NS = 'urn:oasis:names:tc:opendocument:xmlns:table:1.0'
+_ODF_MANIFEST_NS = 'urn:oasis:names:tc:opendocument:xmlns:manifest:1.0'
 
 # The OOXML spec fixes these namespace URIs too, so we match elements by their
 # `{uri}local` tag rather than the document's `w`/`p`/`p14` prefixes, which are
@@ -77,7 +78,9 @@ def _sort_xml_attributes(full_path: str) -> bool:
     because it's possible to fingerprint producers (MS Office, Libreoffice, …)
     since they are all using different orders.
     """
-    tree = ET.parse(full_path)
+    # Go through `_parse_xml` so that the document's namespace prefixes are
+    # registered, otherwise ElementTree writes them back as `ns0:`, `ns1:`, …
+    tree, _ = _parse_xml(full_path)
 
     for element in tree.iter():
         if len(element.attrib) < 2:
@@ -821,6 +824,65 @@ class LibreOfficeParser(ZipParser):
         tree.write(full_path, xml_declaration=True, encoding='utf-8')
         return True
 
+    def __get_kept_files(self) -> set[str]:
+        """ Return the names of the files that `remove_all` will write to the
+        cleaned package, using the same allowlist/denylist as `remove_all`. """
+        kept: set[str] = set()
+        with zipfile.ZipFile(self.filename) as zin:
+            for item in zin.infolist():
+                if item.is_dir():
+                    continue
+                keep = any(map(lambda r: r.search(item.filename), self.files_to_keep))
+                if not keep:
+                    continue
+                omit = any(map(lambda r: r.search(item.filename), self.files_to_omit))
+                if omit:
+                    continue
+                kept.add(item.filename)
+        return kept
+
+    @staticmethod
+    def __in_package(path: str, files: set[str]) -> bool:
+        """ Return True if the manifest entry `path` points to something in
+        the package: a file has to be in `files`, and a folder (its path ends
+        with `/`, e.g. `Pictures/`) has to contain at least one of them. """
+        if path.endswith('/'):
+            for f in files:
+                if os.path.commonpath([path]) == os.path.commonpath([path, f]):
+                    return True
+        else:
+            for f in files:
+                if f == path:
+                    return True
+        return False
+
+    def __remove_manifest_members(self, full_path: str) -> bool:
+        """ Remove from `META-INF/manifest.xml` the entries for files that
+        aren't in the cleaned package, since the manifest must have an entry
+        for each file of the package, and only those: see section
+        "3.2 Manifest" of the ODF 1.2 specification, part 3 (Packages):
+        https://docs.oasis-open.org/office/v1.2/os/OpenDocument-v1.2-os-part3.html """
+        try:
+            tree, _ = _parse_xml(full_path)
+        except ET.ParseError as e:  # pragma: no cover
+            logging.error("Unable to parse %s: %s", full_path, e)
+            return False
+
+        kept = self.__get_kept_files()
+        full_path_attr = '{%s}full-path' % _ODF_MANIFEST_NS
+
+        root = tree.getroot()
+        for entry in root.findall('{%s}file-entry' % _ODF_MANIFEST_NS):
+            path = entry.attrib.get(full_path_attr, '')
+            if path in ('', '/'):  # the package itself
+                continue
+            if self.__in_package(path, kept):
+                continue
+            root.remove(entry)
+
+        tree.write(full_path, xml_declaration=True, encoding='utf-8')
+        return True
+
     @staticmethod
     def __remove_annotations(full_path: str) -> bool:
         try:
@@ -862,6 +924,9 @@ class LibreOfficeParser(ZipParser):
                     return False
                 if self.__remove_annotations(full_path) is False:
                     return False
+            elif member_name == 'META-INF/manifest.xml':
+                if self.__remove_manifest_members(full_path) is False:
+                    return False  # pragma: no cover
 
             try:
                 _sort_xml_attributes(full_path)
