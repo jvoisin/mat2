@@ -73,14 +73,77 @@ def _build_parent_map(tree) -> dict[ET.Element, ET.Element]:
     return parent_map
 
 
-def _sort_xml_attributes(full_path: str) -> bool:
+def _read_namespace_declarations(full_path: str) -> dict[str, str]:
+    """ Return the prefixes and URIs declared by a document, keeping the first
+    declaration seen for each prefix. Called before a part is rewritten, since
+    each ElementTree write drops declarations only referenced from attribute
+    values such as mc:Choice's `Requires`.
+    """
+    namespace_map: dict[str, str] = {}
+    try:
+        for _, (key, value) in ET.iterparse(full_path, ("start-ns", )):
+            if re.match('^ns[0-9]+$', key, re.IGNORECASE):  # pragma: no cover
+                key = 'mat' + key[2:]
+            namespace_map.setdefault(key, value)
+    except ET.ParseError:
+        pass
+    return namespace_map
+
+
+def _restore_required_namespaces(full_path: str, namespace_map: dict[str, str]) -> None:
+    """ Re-declare on the root the prefixes referenced by QName-valued
+    attributes such as mc:Choice's `Requires`.
+
+    ElementTree only emits namespace declarations for prefixes used in element
+    and attribute names, so a prefix that only appears in `Requires="x15"` is
+    dropped while the attribute is kept, and Office rejects the result.
+    """
+    with open(full_path, 'rb') as f:
+        content = f.read()
+
+    prefixes = set()
+    for match in re.finditer(rb'\bRequires="([^"]*)"', content):
+        prefixes.update(match.group(1).decode('utf-8', 'replace').split())
+
+    root = re.search(
+        rb"<(?![?!])([A-Za-z_][\w.:-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*?)(/?)>",
+        content,
+    )
+    if root is None:
+        return
+    root_tag = root.group(0)
+    additions = []
+    for prefix in sorted(prefixes):
+        uri = namespace_map.get(prefix)
+        if not uri or not re.match(r'^[A-Za-z_][\w.-]*$', prefix):
+            continue
+        if ('xmlns:%s=' % prefix).encode() in root_tag:
+            continue
+        quoted = uri.replace('&', '&amp;').replace('"', '&quot;').replace('<', '&lt;')
+        additions.append((' xmlns:%s="%s"' % (prefix, quoted)).encode())
+    if not additions:
+        return
+
+    closing = len(root.group(3)) + 1
+    insert_at = root.end() - closing
+    with open(full_path, 'wb') as f:
+        f.write(content[:insert_at] + b''.join(additions) + content[insert_at:])
+
+
+def _sort_xml_attributes(full_path: str, namespace_map: dict[str, str] | None = None) -> bool:
     """ Sort xml attributes lexicographically,
     because it's possible to fingerprint producers (MS Office, Libreoffice, …)
     since they are all using different orders.
     """
     # Go through `_parse_xml` so that the document's namespace prefixes are
     # registered, otherwise ElementTree writes them back as `ns0:`, `ns1:`, …
-    tree, _ = _parse_xml(full_path)
+    tree, parsed_namespace_map = _parse_xml(full_path)
+    if namespace_map is None:
+        namespace_map = parsed_namespace_map
+    else:
+        # Prefer declarations from the document before its first rewrite,
+        # since earlier ElementTree writes already dropped unused prefixes.
+        namespace_map = {**parsed_namespace_map, **namespace_map}
 
     for element in tree.iter():
         if len(element.attrib) < 2:
@@ -90,6 +153,7 @@ def _sort_xml_attributes(full_path: str) -> bool:
         element.attrib.update(attributes)
 
     tree.write(full_path, xml_declaration=True, encoding='utf-8')
+    _restore_required_namespaces(full_path, namespace_map)
     return True
 
 
@@ -647,6 +711,8 @@ class MSOfficeParser(ZipParser):
         if not full_path.lower().endswith(('.xml', '.rels')):
             return True
 
+        namespace_map = _read_namespace_declarations(full_path)
+
         if self.__randomize_creationId(full_path) is False:
             return False
 
@@ -713,7 +779,7 @@ class MSOfficeParser(ZipParser):
             return False  # pragma: no cover
 
         try:
-            _sort_xml_attributes(full_path)
+            _sort_xml_attributes(full_path, namespace_map)
         except ET.ParseError as e:  # pragma: no cover
             logging.error("Unable to parse %s: %s", full_path, e)
             return False
@@ -916,6 +982,7 @@ class LibreOfficeParser(ZipParser):
             return True
 
         if os.path.basename(full_path).endswith('.xml'):
+            namespace_map = _read_namespace_declarations(full_path)
             # Tracked changes live in the body (`content.xml`, including an
             # embedded `Object N/content.xml`); comments can additionally live
             # in headers and footers, which are stored in `styles.xml`.
@@ -929,7 +996,7 @@ class LibreOfficeParser(ZipParser):
                     return False  # pragma: no cover
 
             try:
-                _sort_xml_attributes(full_path)
+                _sort_xml_attributes(full_path, namespace_map)
             except ET.ParseError as e:
                 logging.error("Unable to parse %s: %s", full_path, e)
                 return False

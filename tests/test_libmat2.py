@@ -1302,6 +1302,114 @@ class TestComplexOfficeFiles(unittest.TestCase):
         os.remove(target)
         os.remove(p.output_filename)
 
+    @staticmethod
+    def _workbook_with_requires(extra=b''):
+        return (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<workbook xmlns="http://schemas.openxmlformats.org/'
+            b'spreadsheetml/2006/main" xmlns:r="http://schemas.'
+            b'openxmlformats.org/officeDocument/2006/relationships" '
+            b'xmlns:mc="http://schemas.openxmlformats.org/'
+            b'markup-compatibility/2006" xmlns:x15="http://schemas.'
+            b'microsoft.com/office/spreadsheetml/2010/11/main" '
+            b'mc:Ignorable="x15">'
+            b'<mc:AlternateContent><mc:Choice Requires="x15">'
+            b'<x15ac:absPath url="C:\\Users\\alice\\Documents\\project\\" '
+            b'xmlns:x15ac="http://schemas.microsoft.com/office/'
+            b'spreadsheetml/2010/11/ac"/>'
+            b'</mc:Choice></mc:AlternateContent>'
+            b'<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>'
+            + extra + b'</workbook>')
+
+    @staticmethod
+    def _copy_zip_replacing(source, target, replacements):
+        with zipfile.ZipFile(source) as zin, \
+                zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = replacements.get(item.filename)
+                if data is None:
+                    data = zin.read(item.filename)
+                zout.writestr(item, data)
+
+    def _assert_requires_namespace(self, content, root_name):
+        self.assertIn(b'Requires="x15"', content)
+        ET.fromstring(content)
+        root_tag = re.search(rb'<(?![?!])[^>]+>', content).group(0)
+        self.assertTrue(root_tag.startswith(b'<' + root_name))
+        self.assertIn(
+            b'xmlns:x15="http://schemas.microsoft.com/office/'
+            b'spreadsheetml/2010/11/main"',
+            root_tag)
+
+    def test_xlsx_requires_attribute_keeps_namespace(self):
+        # Excel writes an mc:Choice whose Requires="x15" prefix is only
+        # referenced from that attribute value. ElementTree drops the
+        # xmlns:x15 declaration while keeping Requires="x15", which makes
+        # Excel reject the cleaned workbook.
+        target = './tests/data/requires_prefix.xlsx'
+        self.addCleanup(os.remove, target)
+        self._copy_zip_replacing(
+            './tests/data/dangling_rels.xlsx', target,
+            {'xl/workbook.xml': self._workbook_with_requires()})
+
+        p = office.MSOfficeParser(target)
+        self.addCleanup(os.remove, p.output_filename)
+        self.assertTrue(p.remove_all())
+        with zipfile.ZipFile(p.output_filename) as zipin:
+            cleaned = zipin.read('xl/workbook.xml')
+        self._assert_requires_namespace(cleaned, b'workbook')
+
+    def test_xlsx_requires_after_dead_rel_removal(self):
+        # rId3 targets customXml/item1.xml, which mat2 omits, so removing the
+        # dead r:id attribute rewrites workbook.xml before the final sort.
+        target = './tests/data/requires_prefix_rels.xlsx'
+        self.addCleanup(os.remove, target)
+        extra = (b'<externalReferences>'
+                 b'<externalReference r:id="rId3"/>'
+                 b'</externalReferences>')
+        self._copy_zip_replacing(
+            './tests/data/dangling_rels.xlsx', target,
+            {'xl/workbook.xml': self._workbook_with_requires(extra)})
+
+        p = office.MSOfficeParser(target)
+        self.addCleanup(os.remove, p.output_filename)
+        self.assertTrue(p.remove_all())
+        with zipfile.ZipFile(p.output_filename) as zipin:
+            cleaned = zipin.read('xl/workbook.xml')
+        self._assert_requires_namespace(cleaned, b'workbook')
+
+    def test_docx_requires_after_word_rewrite(self):
+        # word/ parts are re-serialised by __remove_rsid before the final sort,
+        # which used to drop the declaration before it could be restored.
+        target = './tests/data/requires_prefix.docx'
+        self.addCleanup(os.remove, target)
+        with zipfile.ZipFile('./tests/data/dirty.docx') as zipin:
+            document = zipin.read('word/document.xml')
+        mc_uri = b'markup-compatibility/2006'
+        document = document.replace(
+            b'xmlns:mc="http://schemas.openxmlformats.org/' + mc_uri + b'"',
+            b'xmlns:mc="http://schemas.openxmlformats.org/' + mc_uri + b'" '
+            b'xmlns:x15="http://schemas.microsoft.com/office/'
+            b'spreadsheetml/2010/11/main"', 1)
+        document = document.replace(
+            b'mc:Ignorable="w14 wp14"', b'mc:Ignorable="w14 wp14 x15"', 1)
+        document = document.replace(b'<w:body>', b'<w:body>' + b'<mc:AlternateContent>'
+                                    b'<mc:Choice Requires="x15">'
+                                    b'<x15ac:absPath url="C:\\Users\\alice\\'
+                                    b'Documents\\project\\" '
+                                    b'xmlns:x15ac="http://schemas.microsoft.com/'
+                                    b'office/spreadsheetml/2010/11/ac"/>'
+                                    b'</mc:Choice></mc:AlternateContent>', 1)
+        self._copy_zip_replacing(
+            './tests/data/dirty.docx', target, {'word/document.xml': document})
+
+        p = office.MSOfficeParser(target)
+        self.addCleanup(os.remove, p.output_filename)
+        self.assertTrue(p.remove_all())
+        with zipfile.ZipFile(p.output_filename) as zipin:
+            cleaned = zipin.read('word/document.xml')
+        self._assert_requires_namespace(cleaned, b'w:document')
+
 class TextDocx(unittest.TestCase):
     def test_comment_xml_is_removed(self):
         with zipfile.ZipFile('./tests/data/comment.docx') as zipin:
