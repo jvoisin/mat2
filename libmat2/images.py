@@ -257,7 +257,7 @@ class JXLParser(exiftool.ExiftoolParser):
                       'FileInodeChangeDate', 'FilePermissions', 'FileType',
                       'FileTypeExtension', 'MIMEType', 'MajorBrand',
                       'MinorVersion', 'CompatibleBrands', 'ImageWidth',
-                      'ImageHeight', 'ImageSize', 'Megapixels'}
+                      'ImageHeight', 'ImageSize', 'Megapixels', 'Orientation'}
 
     def remove_all(self) -> bool:
         return self._lightweight_cleanup()
