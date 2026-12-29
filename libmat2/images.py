@@ -36,7 +36,7 @@ class SVGParser(exiftool.ExiftoolParser):
             dimensions = svg.get_dimensions()
             height, width = dimensions.height, dimensions.width
 
-        surface = cairo.SVGSurface(self.output_filename, height, width)
+        surface = cairo.SVGSurface(self.output_filename, width, height)
         context = cairo.Context(surface)
         try:
             svg.render_document(context, viewbox)
