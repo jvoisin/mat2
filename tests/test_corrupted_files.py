@@ -223,6 +223,22 @@ class TestCorruptedFiles(unittest.TestCase):
         self.assertFalse(p.remove_all())
         os.remove('./tests/data/--output.avi')
 
+    def test_ffmpeg_partial_output(self):
+        try:
+            video._get_ffmpeg_path()
+        except RuntimeError:
+            raise unittest.SkipTest
+
+        shutil.copy('./tests/data/dirty.mp4', './tests/data/clean.wav')
+        p = audio.WAVParser('./tests/data/clean.wav')
+        try:
+            self.assertFalse(p.remove_all())
+            self.assertFalse(os.path.exists(p.output_filename))
+        finally:
+            os.remove('./tests/data/clean.wav')
+            if os.path.exists(p.output_filename):
+                os.remove(p.output_filename)
+
     def test_zip(self):
         with zipfile.ZipFile('./tests/data/clean.zip', 'w') as zout:
             zout.write('./tests/data/dirty.flac')
