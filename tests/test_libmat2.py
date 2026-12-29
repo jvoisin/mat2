@@ -287,6 +287,26 @@ class TestGetMeta(unittest.TestCase):
         p = images.SVGParser('./tests/data/weird.svg')
         self.assertEqual(p.get_meta()['Xmlns'], 'http://www.w3.org/1337/svg')
 
+    def test_svg_non_square_dimensions(self):
+        # Regression test: width and height used to be swapped when
+        # creating the output surface, clipping non-square SVGs.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            filename = os.path.join(tmpdir, 'non_square.svg')
+            with open(filename, 'w', encoding='utf-8') as f:
+                f.write(
+                    '<svg xmlns="http://www.w3.org/2000/svg" '
+                    'width="120" height="80" viewBox="0 0 120 80">'
+                    '<title>metadata</title>'
+                    '<rect x="105" y="65" width="10" height="10"/>'
+                    '</svg>'
+                )
+            p = images.SVGParser(filename)
+            self.assertTrue(p.remove_all())
+            with open(p.output_filename, encoding='utf-8') as f:
+                cleaned = f.read()
+            self.assertRegex(cleaned, r'width="120')
+            self.assertRegex(cleaned, r'height="80')
+
     def test_aiff(self):
         p = audio.AIFFParser('./tests/data/dirty.aiff')
         meta = p.get_meta()
