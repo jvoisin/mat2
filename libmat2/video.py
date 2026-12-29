@@ -4,6 +4,7 @@ import subprocess
 import functools
 import shutil
 import logging
+import os
 
 from . import exiftool
 
@@ -34,6 +35,8 @@ class AbstractFFmpegParser(exiftool.ExiftoolParser):
         try:
             subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL)
         except subprocess.CalledProcessError as e:
+            if os.path.exists(self.output_filename):
+                os.remove(self.output_filename)
             logging.error("Something went wrong during the processing of %s: return code %d", self.filename, e.returncode)
             return False
         return True
