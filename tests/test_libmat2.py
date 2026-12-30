@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import tarfile
+import subprocess
 import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
@@ -14,7 +15,7 @@ import mutagen
 import mutagen.apev2
 
 from libmat2 import pdf, images, audio, office, parser_factory, torrent, harmless
-from libmat2 import check_dependencies, video, archive, web, epub
+from libmat2 import check_dependencies, video, archive, web, epub, exiftool
 
 
 class TestCheckDependencies(unittest.TestCase):
@@ -1528,3 +1529,90 @@ class TestOdfManifest(unittest.TestCase):
 
         os.remove('./tests/data/clean_manifest.odt')
         os.remove(p.output_filename)
+
+
+class TestFFmpegStreams(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.ffmpeg = video._get_ffmpeg_path()
+            self.exiftool = exiftool._get_exiftool_path()
+        except RuntimeError:
+            raise unittest.SkipTest
+
+    def test_mp4_attached_pic_removed(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cover = os.path.join(tmpdir, 'cover.jpg')
+            subprocess.run([
+                self.ffmpeg, '-y', '-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=1',
+                '-frames:v', '1', '-loglevel', 'panic', cover,
+            ], check=True, stdin=subprocess.DEVNULL)
+            subprocess.run([
+                self.exiftool, '-overwrite_original', '-quiet',
+                '-Make=SecretCameraMake', '-Artist=SecretAuthorName', cover,
+            ], check=True, stdin=subprocess.DEVNULL)
+
+            source = os.path.join(tmpdir, 'with_cover.mp4')
+            subprocess.run([
+                self.ffmpeg, '-y', '-i', './tests/data/dirty.mp4', '-i', cover,
+                '-map', '0', '-map', '1', '-c', 'copy',
+                '-disposition:v:1', 'attached_pic', '-loglevel', 'panic', source,
+            ], check=True, stdin=subprocess.DEVNULL)
+
+            p = video.MP4Parser(source)
+            self.assertIn('CoverArt', p.get_meta())
+            self.assertTrue(p.remove_all())
+
+            with open(p.output_filename, 'rb') as f:
+                cleaned_bytes = f.read()
+            self.assertNotIn(b'SecretCameraMake', cleaned_bytes)
+            self.assertNotIn(b'SecretAuthorName', cleaned_bytes)
+
+            cleaned_meta = video.MP4Parser(p.output_filename).get_meta()
+            self.assertNotIn('CoverArt', cleaned_meta)
+            self.assertNotEqual(cleaned_meta.get('CompressorID'), 'mp4v')
+
+    def test_aiff_attached_pic_removed(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cover = os.path.join(tmpdir, 'cover.jpg')
+            subprocess.run([
+                self.ffmpeg, '-y', '-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=1',
+                '-frames:v', '1', '-loglevel', 'panic', cover,
+            ], check=True, stdin=subprocess.DEVNULL)
+            subprocess.run([
+                self.exiftool, '-overwrite_original', '-quiet',
+                '-Make=SecretCameraMake', cover,
+            ], check=True, stdin=subprocess.DEVNULL)
+
+            source = os.path.join(tmpdir, 'with_cover.aiff')
+            subprocess.run([
+                self.ffmpeg, '-y', '-i', './tests/data/dirty.aiff', '-i', cover,
+                '-map', '0', '-map', '1', '-c', 'copy',
+                '-disposition:v:0', 'attached_pic', '-write_id3v2', '1',
+                '-loglevel', 'panic', source,
+            ], check=True, stdin=subprocess.DEVNULL)
+
+            p = audio.AIFFParser(source)
+            self.assertIn('Picture', p.get_meta())
+            self.assertTrue(p.remove_all())
+
+            with open(p.output_filename, 'rb') as f:
+                self.assertNotIn(b'SecretCameraMake', f.read())
+            self.assertEqual(audio.AIFFParser(p.output_filename).get_meta(), {})
+
+    def test_mp4_timecode_stream(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = os.path.join(tmpdir, 'with_tmcd.mp4')
+            subprocess.run([
+                self.ffmpeg, '-y', '-i', './tests/data/dirty.mp4',
+                '-timecode', '01:02:03:04', '-c', 'copy',
+                '-loglevel', 'panic', source,
+            ], check=True, stdin=subprocess.DEVNULL)
+
+            p = video.MP4Parser(source)
+            self.assertIn('TimecodeTrack', p.get_meta())
+            self.assertTrue(p.remove_all())
+
+            cleaned_meta = video.MP4Parser(p.output_filename).get_meta()
+            self.assertNotIn('TimecodeTrack', cleaned_meta)
+            self.assertNotIn('OtherFormat', cleaned_meta)
+            self.assertNotEqual(cleaned_meta.get('HandlerDescription'), 'TimeCodeHandler')
