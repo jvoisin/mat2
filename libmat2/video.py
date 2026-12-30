@@ -21,7 +21,9 @@ class AbstractFFmpegParser(exiftool.ExiftoolParser):
         cmd = [_get_ffmpeg_path(),
                '-i', self.filename,      # input file
                '-y',                     # overwrite existing output file
-               '-map', '0',              # copy everything all streams from input to output
+               '-map', '0:V?',           # copy video streams, excluding attached pictures
+               '-map', '0:a?',           # copy audio streams
+               '-map', '0:s?',           # copy subtitle streams
                '-codec', 'copy',         # don't decode anything, just copy (speed!)
                '-loglevel', 'panic',     # Don't show log
                '-hide_banner',           # hide the banner
